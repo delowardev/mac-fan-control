@@ -43,14 +43,13 @@ final class CoreTests: XCTestCase {
     }
 
     func testOutcome() {
-        func check(stop: Bool = false, left: Int = 60, fans: [Ownership] = [.ours, .ours], hot: Int = 0, missing: Int = 0) -> Outcome? {
-            outcome(stopRequested: stop, secondsLeft: left, fans: fans, hotChecks: hot, missingChecks: missing)
+        func check(stop: Bool = false, left: Int = 60, fans: [Ownership] = [.ours, .ours], missing: Int = 0) -> Outcome? {
+            outcome(stopRequested: stop, secondsLeft: left, fans: fans, missingChecks: missing)
         }
         XCTAssertNil(check())
-        XCTAssertNil(check(hot: patience - 1, missing: patience - 1))
+        XCTAssertNil(check(missing: patience - 1))
         XCTAssertEqual(check(stop: true), .stopped)
         XCTAssertEqual(check(left: 0), .timeUp)
-        XCTAssertEqual(check(hot: patience), .overheated)
         XCTAssertEqual(check(missing: patience), .sensorLost)
         XCTAssertEqual(check(fans: [.ours, .unreadable]), .fanUnreadable)
         XCTAssertEqual(check(left: 0, fans: [.changed, .ours]), .changedElsewhere)

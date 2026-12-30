@@ -44,7 +44,7 @@ Percentages cover each fan's own range, so 0% is its minimum speed, not off. On 
 macOS has no public way to control fans. `fan` uses undocumented controls that any macOS update could change. Use it at your own risk.
 
 - **Keep the terminal open during a timed run.** The fans go back to auto when time is up or you press Ctrl-C.
-- **Timed runs end early if the CPU stays at 95° or more** for about 10 seconds, unless the fans are already at full speed.
+- **Timed runs switch to full speed if the CPU stays at 95° or more** for about 10 seconds. They stay there until time is up, then go back to auto.
 - **Without `--for`, there is no overheating check.** The speed stays until you run `sudo fan auto`.
 - **If `fan` crashes or is force-quit, the fans can stay at a fixed speed.** Run `sudo fan auto` to fix that.
 - **Quit other fan control apps first**, or they may override each other.

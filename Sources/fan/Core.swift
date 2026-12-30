@@ -151,20 +151,19 @@ func grouped(_ readings: [Reading]) -> [GroupReading] {
 enum Ownership { case ours, changed, unreadable }
 
 enum Outcome: Equatable {
-    case stopped, timeUp, overheated, sensorLost, fanUnreadable, changedElsewhere
+    case stopped, timeUp, sensorLost, fanUnreadable, changedElsewhere
 }
 
 let overheatLimit = 95.0
-/// Consecutive one-second checks needed before heat or missing readings end a run.
+/// Consecutive one-second checks needed before acting on heat or missing readings.
 let patience = 10
 
 /// Why a timed run should end now, or nil to keep going.
-func outcome(stopRequested: Bool, secondsLeft: Int, fans: [Ownership], hotChecks: Int, missingChecks: Int) -> Outcome? {
+func outcome(stopRequested: Bool, secondsLeft: Int, fans: [Ownership], missingChecks: Int) -> Outcome? {
     if stopRequested { return .stopped }
     if fans.contains(.changed) { return .changedElsewhere }
     if fans.contains(.unreadable) { return .fanUnreadable }
     if secondsLeft <= 0 { return .timeUp }
-    if hotChecks >= patience { return .overheated }
     if missingChecks >= patience { return .sensorLost }
     return nil
 }

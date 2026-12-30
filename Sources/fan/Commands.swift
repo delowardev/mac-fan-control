@@ -163,12 +163,14 @@ func control(_ hardware: Hardware, _ arguments: [String], label: String, speed: 
         print(paint("  Stays until you run \"sudo fan auto\". There's no overheating check without --for.", .dim))
         return
     }
-    let atFullSpeed = chosen.count == fans.count && chosen.allSatisfy { wanted[$0.index]! >= $0.limits.max }
-    try hold(hardware, wanted, label: label, summary: summary, seconds: seconds, atFullSpeed: atFullSpeed)
+    let full = Dictionary(uniqueKeysWithValues: chosen.map { ($0.index, $0.limits.max) })
+    try hold(hardware, wanted, full: full, label: label, summary: summary, seconds: seconds)
 }
 
 /// Waits for the end of a timed run, then gives back every fan that is still ours.
-func hold(_ hardware: Hardware, _ wanted: [Int: Double], label: String, summary: String, seconds: Int, atFullSpeed: Bool) throws {
+/// If the CPU overheats, the fans go to `full` speed for the rest of the run. Auto could be slower than the preset.
+func hold(_ hardware: Hardware, _ wanted: [Int: Double], full: [Int: Double], label: String, summary: String, seconds: Int) throws {
+    var wanted = wanted, label = label, spedUp = false
     let isTerminal = isatty(STDOUT_FILENO) == 1
     // ContinuousClock keeps counting while the Mac sleeps.
     let timer = ContinuousClock(), end = timer.now + .seconds(seconds)
@@ -179,12 +181,23 @@ func hold(_ hardware: Hardware, _ wanted: [Int: Double], label: String, summary:
         let left = Int((timer.now.duration(to: end) / .seconds(1)).rounded(.up))
         let cpu = hardware.hottestCPU()
         missingChecks = cpu == nil ? missingChecks + 1 : 0
-        // Auto can't beat full speed, so heat isn't a reason to leave it.
-        hotChecks = !atFullSpeed && (cpu ?? 0) >= overheatLimit ? hotChecks + 1 : 0
+        hotChecks = (cpu ?? 0) >= overheatLimit ? hotChecks + 1 : 0
         let fans = wanted.map { hardware.ownership($0.key, rpm: $0.value) }
         reason = outcome(stopRequested: term_stop_requested(), secondsLeft: left, fans: fans,
-                         hotChecks: hotChecks, missingChecks: missingChecks)
+                         missingChecks: missingChecks)
         if reason != nil { break }
+
+        if hotChecks >= patience, wanted != full {
+            do { try hardware.apply(full) } catch {
+                // apply only gives back the fans it reached, so make sure none stays at the old speed.
+                try hardware.restoreAuto(Array(full.keys))
+                throw error
+            }
+            wanted = full
+            spedUp = true
+            label += " → 100%, CPU hot"
+            if !isTerminal { print("The CPU stayed at \(Int(overheatLimit))° or more, so the fans are at full speed."); fflush(stdout) }
+        }
 
         // Skipping frames while output is paused keeps a blocked terminal from freezing the timer.
         if isTerminal, term_can_write() {
@@ -207,11 +220,13 @@ func hold(_ hardware: Hardware, _ wanted: [Int: Double], label: String, summary:
     let restored = Result { try hardware.restoreAuto(ours) }
     if isTerminal { emit("\r\u{1B}[K") }
     try restored.get()
+    if spedUp, isTerminal {
+        printError("The CPU stayed at \(Int(overheatLimit))° or more, so the fans ran at full speed.", symbol: "!", color: .yellow)
+    }
 
     switch reason! {
     case .timeUp: print("\(paint("✓", .green)) Time's up. The fans are back on auto.")
     case .stopped: print("\(paint("✓", .green)) Stopped. The fans are back on auto.")
-    case .overheated: printError("The CPU stayed above \(Int(overheatLimit))°, so the fans went back to auto early.", symbol: "!", color: .yellow)
     case .sensorLost: throw Failure("The CPU temperature couldn't be read, so the fans went back to auto.")
     case .fanUnreadable: throw Failure("A fan couldn't be read, so the fans went back to auto.")
     case .changedElsewhere: printError("Something else changed the fans, so the timer stopped and left that change alone.", symbol: "!", color: .yellow)
