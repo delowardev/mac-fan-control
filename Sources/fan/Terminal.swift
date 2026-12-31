@@ -3,7 +3,7 @@ import Foundation
 
 enum Color: String {
     case green = "32", yellow = "33", orange = "38;5;208", red = "31", cyan = "36"
-    case dim = "2", bold = "1", accent = "1;38;5;141"
+    case dim = "2", bold = "1", accent = "1;38;5;141", timer = "1;36", late = "1;33", hot = "1;31"
 }
 
 struct Style {
@@ -48,6 +48,11 @@ struct Style {
 
 let style = Style.current
 
+/// Shortcuts with the keys in color and what they do in gray.
+func shortcuts(_ items: [(key: String, action: String)]) -> String {
+    items.map { "\(paint($0.key, .accent)) \(paint($0.action, .dim))" }.joined(separator: paint(" · ", .dim))
+}
+
 func paint(_ text: String, _ color: Color?) -> String { style.paint(text, color) }
 
 func pad(_ text: String, _ width: Int) -> String {
@@ -79,6 +84,16 @@ func clip(_ text: String, _ width: Int) -> String {
         }
     }
     return out
+}
+
+/// How many columns a line takes up, leaving out color codes.
+func visibleWidth(_ text: String) -> Int {
+    var visible = 0, inCode = false
+    for character in text {
+        if character == "\u{1B}" { inCode = true }
+        if !inCode { visible += 1 } else if character.isLetter { inCode = false }
+    }
+    return visible
 }
 
 enum Key: Equatable {

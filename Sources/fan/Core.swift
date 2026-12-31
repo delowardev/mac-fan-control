@@ -212,19 +212,35 @@ struct PresetStore {
     }
 
     func save(_ presets: [String: Int]) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try encoder.encode(presets)
+        try asUser { try data.write(to: file, options: .atomic) }
+    }
+
+    /// An empty file beside the presets remembers that the spinning fan is off.
+    private var animationOff: URL { file.deletingLastPathComponent().appendingPathComponent("no-animation") }
+
+    var showsAnimation: Bool { !FileManager.default.fileExists(atPath: animationOff.path) }
+
+    func setShowsAnimation(_ shows: Bool) throws {
+        try asUser {
+            if !shows { try Data().write(to: animationOff) } else if !showsAnimation { try FileManager.default.removeItem(at: animationOff) }
+        }
+    }
+
+    private func asUser(_ change: () throws -> Void) throws {
         // Under sudo, write as the person who ran it, so the file stays theirs.
         if geteuid() == 0, let text = ProcessInfo.processInfo.environment["SUDO_UID"], let uid = uid_t(text), uid != 0 {
             guard let user = getpwuid(uid), setegid(user.pointee.pw_gid) == 0, seteuid(uid) == 0 else {
-                throw Failure("Couldn't save the presets as your user.")
+                throw Failure("Couldn't save that as your user.")
             }
         }
         defer {
             // Does nothing unless this process started as root.
             if getuid() == 0 { seteuid(0); setegid(0) }
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try encoder.encode(presets).write(to: file, options: .atomic)
+        try change()
     }
 }

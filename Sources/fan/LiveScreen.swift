@@ -19,6 +19,13 @@ final class LiveScreen {
     private var timer = "30m"
     private var message = ""
 
+    private var showsFan = style.enabled && PresetStore.forCurrentUser().showsAnimation
+    /// macOS's Reduce Motion setting keeps the fan still.
+    private let staysStill = CFPreferencesCopyAppValue("reduceMotion" as CFString, "com.apple.universalaccess" as CFString) as? Bool ?? false
+    private var angle = 0.4
+    private var lastTurn = Date()
+    private var isTurning = false
+
     init(_ hardware: Hardware) { self.hardware = hardware }
 
     func run() throws {
@@ -28,10 +35,14 @@ final class LiveScreen {
         guard open() else { return print(statusLines(fans, readings).joined(separator: "\n")) }
         defer { close() }
 
+        var refreshed = Date()
         while true {
             draw()
-            guard let key = readKey(timeout: 2000) else {
-                try refresh()
+            guard let key = readKey(timeout: isTurning ? 100 : 2000) else {
+                if Date().timeIntervalSince(refreshed) >= 1.9 {
+                    try refresh()
+                    refreshed = Date()
+                }
                 continue
             }
             message = ""
@@ -44,6 +55,7 @@ final class LiveScreen {
             do { try handle(key) } catch let failure as Failure { message = paint("✗ \(failure.message)", .red) }
             if term_stop_requested() { return }
             try refresh()
+            refreshed = Date()
         }
     }
 
@@ -89,6 +101,10 @@ final class LiveScreen {
         case .character("d"):
             guard let selected else { throw Failure("Choose a preset to delete. Auto is built in.") }
             if confirm("Delete \(selected)? (y/N)") { message = try deletePreset(selected) }
+        case .character("f"):
+            guard style.enabled else { return }
+            try PresetStore.forCurrentUser().setShowsAnimation(!showsFan)
+            showsFan.toggle()
         case .character("s"): page = .sensors
         case .character("?"), .character("h"): page = .help
         default: break
@@ -184,8 +200,27 @@ final class LiveScreen {
         case .help: lines += helpLines
         }
         // One write per frame avoids flicker, and fitting the window avoids scrolling.
-        let fitted = lines.prefix(max(Int(rows), 1)).map { clip($0, Int(columns)) + "\u{1B}[K" }
+        var fitted = lines.prefix(max(Int(rows), 1)).map { clip($0, Int(columns)) + "\u{1B}[K" }
+        isTurning = false
+        if page == .home, showsFan { drawFan(over: &fitted, columns: Int(columns)) }
         emit("\u{1B}[H" + fitted.joined(separator: "\r\n") + "\u{1B}[J")
+    }
+
+    /// Puts the spinning fan to the right of the text, or leaves it out when there isn't room.
+    private func drawFan(over lines: inout [String], columns: Int) {
+        let now = Date(), speed = fans.map { $0.actual / $0.limits.max }.max() ?? 0
+        // Capped so a late frame can't jump a whole blade and look like it's turning backwards.
+        if !staysStill { angle += min(now.timeIntervalSince(lastTurn), 0.12) * 4 * speed }
+        lastTurn = now
+
+        let height = min(lines.count, 17)
+        let left = (lines.prefix(height).map(visibleWidth).max() ?? 0) + 2
+        let radius = min(Double(columns - left) / 4, Double(height) / 2) - 0.5
+        guard radius >= 4.5 else { return }
+        isTurning = speed > 0 && !staysStill
+        for (index, row) in fanArt(radius: radius, angle: angle).enumerated() where index < lines.count {
+            lines[index] += "\u{1B}[\(left + 1)G\(row)"
+        }
     }
 
     private func homeLines(rows: Int, footer: String?) -> [String] {
@@ -206,11 +241,11 @@ final class LiveScreen {
         }
 
         let note = timer.isEmpty ? paint("stays until you change it, no overheating check", .yellow) : paint("then back to auto", .dim)
-        lines += ["", "\(paint("Timer", .dim))  ‹ \(paint(timer.isEmpty ? "none" : timer, .bold)) ›  \(note)", ""]
+        lines += ["", "\(paint("Timer", .dim))  \(paint("‹", .accent)) \(paint(timer.isEmpty ? "none" : timer, timer.isEmpty ? .late : .timer)) \(paint("›", .accent))  \(note)", ""]
         if let footer { return lines + [footer, message] }
         return lines + [
-            paint("Enter apply · ←/→ timer · a add · e edit · d delete", .dim),
-            paint("c custom speed · s sensors · ? help · q quit", .dim),
+            shortcuts([("Enter", "apply"), ("←/→", "timer"), ("a", "add"), ("e", "edit"), ("d", "delete")]),
+            shortcuts([("c", "custom speed"), ("s", "sensors"), ("?", "help"), ("q", "quit")]),
             message,
         ]
     }
@@ -220,9 +255,10 @@ final class LiveScreen {
             ("↑/↓", "Choose Auto or a preset"), ("Enter", "Apply it, using the timer shown"),
             ("←/→", "Change the timer"), ("t", "Type a timer, such as 45m"),
             ("a", "Add a preset"), ("e", "Edit the chosen preset"), ("d", "Delete the chosen preset"),
-            ("c", "Set a speed without saving it"), ("s", "Show temperatures by group"), ("q", "Quit"),
+            ("c", "Set a speed without saving it"), ("s", "Show temperatures by group"),
+            ("f", "Show or hide the spinning fan"), ("q", "Quit"),
         ]
-        return keys.map { "\(paint(pad($0.0, 7), .bold))\($0.1)" } + [
+        return keys.map { "\(paint(pad($0.0, 7), .accent))\($0.1)" } + [
             "", "● marks what the fans are doing now.",
             "Changing the fans asks for your password.",
             "Commands for scripts: fan help",

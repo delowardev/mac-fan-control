@@ -205,14 +205,15 @@ func hold(_ hardware: Hardware, _ wanted: [Int: Double], full: [Int: Double], la
 
         // Skipping frames while output is paused keeps a blocked terminal from freezing the timer.
         if isTerminal, term_can_write() {
-            let time = "back to auto in \(clock(left))", hint = "   (Ctrl-C to stop now)"
+            let hint = "   Ctrl-C stop"
             let temperature = cpu.map { String(format: "%.0f°", $0) } ?? "–"
             var columns: Int32 = 0, rows: Int32 = 0
             term_size(&columns, &rows)
-            let length = "  \(label) · CPU \(temperature) · \(time)".count
+            let length = "  \(label) · CPU \(temperature) · back to auto in \(clock(left))".count
             let fits = length + hint.count < Int(columns)
             emit("\r\u{1B}[K  \(paint(label, .bold)) · CPU \(cpu.map { style.temperature($0, .cpu) } ?? temperature) · "
-                + paint(time, left <= 60 ? .yellow : nil) + (fits ? paint(hint, .dim) : ""))
+                + "back to auto in \(paint(clock(left), spedUp ? .hot : left <= 60 ? .late : .timer))"
+                + (fits ? "   " + shortcuts([("Ctrl-C", "stop")]) : ""))
         }
         for _ in 0..<10 where !term_stop_requested() { usleep(100_000) }
     }

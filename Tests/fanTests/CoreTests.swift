@@ -85,4 +85,13 @@ final class CoreTests: XCTestCase {
         }
         for bad in ["", "a b", "--for", "é", String(repeating: "a", count: 33)] { XCTAssertThrowsError(try validatePresetName(bad), bad) }
     }
+
+    func testFanArtTurnsAndKeepsItsShape() {
+        let plain = Style(enabled: false, trueColor: false)
+        let first = fanArt(radius: 6, angle: 0, style: plain), turned = fanArt(radius: 6, angle: 0.3, style: plain)
+        XCTAssertEqual(first.count, 13)
+        XCTAssertTrue(first.allSatisfy { $0.count == 25 })
+        XCTAssertNotEqual(first, turned)
+        XCTAssertEqual(visibleWidth(Style(enabled: true, trueColor: true).gradient("Fan ●")), 5)
+    }
 }

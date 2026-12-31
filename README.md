@@ -54,7 +54,7 @@ CPU 74°   GPU 62°   SSD 33°   Battery 34°
 Timer  ‹ 30m ›  then back to auto
 ```
 
-`●` marks what the fans are doing now. Enter applies the chosen line with the timer shown, ←/→ changes the timer, and `?` lists the other shortcuts. You don't need `sudo` to open it; it asks for your password when you change the fans.
+`●` marks what the fans are doing now. Enter applies the chosen line with the timer shown, ←/→ changes the timer, and `?` lists the other shortcuts. A text fan spins beside the readings, faster as your fans speed up; `f` hides it. You don't need `sudo` to open it; it asks for your password when you change the fans.
 
 Or use the commands directly:
 
