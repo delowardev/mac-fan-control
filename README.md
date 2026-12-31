@@ -62,7 +62,7 @@ Timer  59:12  then back to auto
 ```
 
 - **Auto** leaves everything to macOS.
-- **Smart** follows the CPU or GPU, whichever is hotter. It starts at 60° with 30%, rises to 60% at 70° and 85% at 80°, and reaches full speed at 85°. It speeds up within seconds, ignores short spikes, and slows down gently. Below 60° macOS keeps the fans. It runs for 1 hour unless you change the timer.
+- **Smart** follows the CPU or GPU, whichever is hotter. It starts at 60° with 30%, rises to 60% at 70° and 85% at 80°, and reaches full speed at 85°. It speeds up within seconds. Once things cool down it holds its speed for 2 minutes, then slows down over about a minute. Below 60° macOS keeps the fans. It runs for 1 hour unless you change the timer.
 - **Max** is full speed, for 30 minutes unless you change the timer.
 
 `●` marks what the fans are doing now. Enter applies the chosen mode, ←/→ changes its timer, and `?` lists the other shortcuts. `q` cancels a run. A text fan spins beside the readings, faster as your fans speed up; `f` hides it. You don't need `sudo` to open it; it asks for your password when you change the fans.

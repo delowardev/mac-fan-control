@@ -5,7 +5,7 @@ struct Failure: Error, Equatable {
     init(_ message: String) { self.message = message }
 }
 
-let version = "0.4.0"
+let version = "0.4.1"
 
 // MARK: Supported Macs
 
@@ -171,10 +171,15 @@ enum Mode: String, CaseIterable {
 /// Smart's speed for the hottest CPU or GPU reading, asked for once a second.
 struct SmartSpeed {
     static let start = 60.0, full = 85.0
+    /// Seconds to keep a speed after the heat last needed it.
+    static let hold = 120
     /// Zero while macOS has the fans.
     private var speed = 0.0
-    private var recent: [Double] = []
-    private var hotChecks = 0
+    /// Starts cool, so one hot reading at the start of a run isn't held for minutes.
+    private var recent = Array(repeating: 50.0, count: 8)
+    private var calmChecks = 0
+    /// Whether it's cool enough to slow down, but too soon.
+    private(set) var isHolding = false
 
     /// Percent for a temperature, in straight lines between these points. Zero means auto.
     static func curve(_ celsius: Double) -> Double {
@@ -189,16 +194,16 @@ struct SmartSpeed {
     /// The speed to use now in steps of 5%, or nil to leave the fans to macOS.
     mutating func next(_ celsius: Double) -> Int? {
         // Averaged, because the CPU can jump more than 10° for a second while it's nearly idle.
-        recent = (recent + [celsius]).suffix(5)
+        recent = recent.dropFirst() + [celsius]
         let average = recent.reduce(0, +) / Double(recent.count)
-        hotChecks = celsius >= Self.full ? hotChecks + 1 : 0
 
-        // Slowing down waits for a 5° drop, then takes about 30 seconds from full speed.
+        // Slowing down waits for the hold and a 5° drop, then takes about a minute from full speed.
         let wanted = Self.curve(average), slower = Self.curve(average + 5)
-        if hotChecks >= 3 { speed = 100 }
-        else if wanted > speed { speed = wanted }
-        else if slower < speed {
-            speed = Swift.max(speed - 2.5, slower, 30)
+        calmChecks = wanted >= speed ? 0 : calmChecks + 1
+        isHolding = slower < speed && calmChecks <= Self.hold
+        if wanted > speed { speed = wanted }
+        else if slower < speed, !isHolding {
+            speed = Swift.max(speed - 1.25, slower, 30)
             if slower == 0, speed == 30 { speed = 0 }
         }
         return speed == 0 ? nil : Int((speed / 5).rounded()) * 5

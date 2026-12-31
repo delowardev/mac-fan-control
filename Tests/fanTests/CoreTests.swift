@@ -69,21 +69,31 @@ final class CoreTests: XCTestCase {
 
     func testSmartIgnoresShortSpikesButReactsToHeat() {
         var smart = SmartSpeed()
-        XCTAssertNil(run(&smart, 50, seconds: 5))
+        XCTAssertNil(smart.next(95), "one hot reading at the start")
+        XCTAssertNil(run(&smart, 50, seconds: 8))
         XCTAssertNil(smart.next(90))
-        XCTAssertNil(run(&smart, 50, seconds: 5))
-        XCTAssertNotNil(run(&smart, 75, seconds: 3))
-        XCTAssertEqual(run(&smart, 88, seconds: 3), 100)
+        XCTAssertNil(run(&smart, 50, seconds: 8))
+        XCTAssertNotNil(run(&smart, 75, seconds: 4))
+        XCTAssertEqual(run(&smart, 88, seconds: 8), 100)
     }
 
-    func testSmartSlowsDownGently() {
+    func testSmartHoldsThenSlowsDownGently() {
         var smart = SmartSpeed()
-        XCTAssertEqual(run(&smart, 90, seconds: 5), 100)
-        XCTAssertEqual(run(&smart, 81, seconds: 60), 100, "a small drop must not slow the fans")
+        XCTAssertEqual(run(&smart, 90, seconds: 10), 100)
+        XCTAssertEqual(run(&smart, 81, seconds: 600), 100, "a small drop must not slow the fans")
+        XCTAssertFalse(smart.isHolding)
+
+        XCTAssertEqual(run(&smart, 90, seconds: 10), 100)
+        XCTAssertEqual(run(&smart, 45, seconds: 100), 100)
+        XCTAssertTrue(smart.isHolding)
+        XCTAssertEqual(run(&smart, 90, seconds: 10), 100, "heat restarts the hold")
+        XCTAssertEqual(run(&smart, 45, seconds: 115), 100)
+
         var speeds: [Int] = [], seconds = 0
-        while let speed = smart.next(45), seconds < 100 { speeds.append(speed); seconds += 1 }
+        while let speed = smart.next(45), seconds < 200 { speeds.append(speed); seconds += 1 }
         XCTAssertEqual(speeds, speeds.sorted(by: >))
-        XCTAssertTrue((25...40).contains(seconds), "took \(seconds)s")
+        XCTAssertTrue((50...75).contains(seconds), "took \(seconds)s")
+        XCTAssertFalse(smart.isHolding)
         XCTAssertNil(run(&smart, 45, seconds: 5), "stays on auto once cool")
     }
 
