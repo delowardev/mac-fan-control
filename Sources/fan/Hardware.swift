@@ -46,8 +46,10 @@ final class Hardware {
     // MARK: Reading
 
     func fans() throws -> [Fan] {
-        guard let count = byte("FNum") else { throw Failure("Couldn't read the fans.") }
-        guard count > 0 else { throw Failure("This Mac has no fans.") }
+        // A Mac without fans may report zero or leave the count out.
+        guard let count = byte("FNum"), count > 0 else {
+            throw Failure("No fans found on this Mac. You can still see temperatures with: fan sensors")
+        }
         return try (0..<Int(count)).map { i in
             guard let actual = float("F\(i)Ac"), let low = float("F\(i)Mn"), let high = float("F\(i)Mx"),
                   let mode = byte("F\(i)Md"), let target = float("F\(i)Tg"), low > 0, high > low else {
