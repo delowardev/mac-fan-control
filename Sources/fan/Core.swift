@@ -5,7 +5,7 @@ struct Failure: Error, Equatable {
     init(_ message: String) { self.message = message }
 }
 
-let version = "0.1.0"
+let version = "0.2.0"
 
 // MARK: Supported Macs
 

@@ -14,6 +14,15 @@ brew install delowardev/tap/fan
 
 It builds on your Mac, so you need Apple's developer tools (`xcode-select --install`).
 
+Homebrew may ask whether you trust `fan`, because it isn't in Homebrew's own catalog.
+
+To update later:
+
+```sh
+brew update
+brew upgrade fan
+```
+
 Or build it yourself:
 
 ```sh
