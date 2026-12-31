@@ -6,7 +6,15 @@ Fan control for your Mac, from the terminal. See temperatures, save presets, and
 
 ## Install
 
-Build it yourself, with macOS 13 or later and Apple's developer tools:
+With [Homebrew](https://brew.sh), on an Apple silicon Mac with macOS 13 or later:
+
+```sh
+brew install delowardev/tap/fan
+```
+
+It builds on your Mac, so you need Apple's developer tools (`xcode-select --install`).
+
+Or build it yourself:
 
 ```sh
 git clone https://github.com/delowardev/mac-fan-control.git
@@ -15,7 +23,15 @@ swift build -c release
 sudo install -m 755 .build/release/fan /usr/local/bin/fan
 ```
 
-A Homebrew install is planned.
+## Uninstall
+
+Give control back to macOS first. Removing `fan` doesn't do that for you:
+
+```sh
+sudo fan auto
+brew uninstall fan
+rm -r ~/.config/fan    # optional: deletes your presets
+```
 
 ## Use
 
@@ -64,13 +80,13 @@ Percentages cover each fan's own range, so 0% is its minimum speed, not off. On 
 
 macOS has no public way to control fans. `fan` uses undocumented controls that any macOS update could change. Use it at your own risk.
 
-- **Keep the terminal open during a timed run.** The fans go back to auto when time is up or you press Ctrl-C.
-- **Timed runs switch to full speed if the CPU stays at 95° or more** for about 10 seconds. They stay there until time is up, then go back to auto.
+- **Keep the terminal open during a timed run.** The fans go back to auto when time is up, you press Ctrl-C or you close the window.
+- **Timed runs switch to full speed if the CPU stays at 95° or more** for about 10 seconds. They stay there until time is up, then go back to auto. This has been tested in simulation only.
 - **Without `--for`, there is no overheating check.** The speed stays until you run `sudo fan auto`.
 - **If `fan` crashes or is force-quit, the fans can stay at a fixed speed.** Run `sudo fan auto` to fix that.
 - **Quit other fan control apps first**, or they may override each other.
 - **Sensor groups are a best guess**, because Apple doesn't document sensor names.
-- **Changing the fans needs `sudo`.** Keep `fan` in a folder that only an administrator can change, such as `/usr/local/bin` with the commands above. Otherwise another program could replace it before you run it with `sudo`.
+- **Changing the fans needs `sudo`.** Keep `fan` in a folder that only an administrator can change, such as `/usr/local/bin` when you build it yourself. Homebrew's folder can usually be changed without a password, so another program running as you could replace `fan` before you run it with `sudo`.
 
 Presets are stored in `~/.config/fan/presets.json`.
 
