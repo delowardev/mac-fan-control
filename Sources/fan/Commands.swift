@@ -4,7 +4,7 @@ import Foundation
 let usage = """
 Usage: fan [command]
 
-  fan                             Open the menu
+  fan                             Open the live screen
   fan status [--watch]            Fan speeds and key temperatures
   fan sensors [--all] [--watch]   Temperatures by group, or every sensor
   fan preset list
@@ -24,11 +24,15 @@ Durations look like 90s, 30m or 1h30m. When time is up, the fans go back to auto
 // MARK: Status and sensors
 
 func statusText(_ hardware: Hardware) throws -> String {
-    let fans = try hardware.fans()
+    statusLines(try hardware.fans(), hardware.temperatures()).joined(separator: "\n")
+}
+
+func statusLines(_ fans: [Fan], _ readings: [Reading], running: String? = nil) -> [String] {
     let manual = fans.filter(\.isManual)
     var mode = paint("Auto", .green)
     if manual.count == fans.count { mode = paint("Manual", .yellow) }
     else if !manual.isEmpty { mode = paint("Manual (\(manual.map(\.name).joined(separator: ", ")) only)", .yellow) }
+    if let running { mode += " · \(paint(running, .bold))" }
 
     var lines = ["\(paint("Mode", .dim))   \(mode)", ""]
     for fan in fans {
@@ -38,15 +42,14 @@ func statusText(_ hardware: Hardware) throws -> String {
         let range = String(format: "(%.0f–%.0f)", fan.limits.min, fan.limits.max)
         lines.append("\(fan.name)  \(bar) \(numbers) \(paint("RPM  \(range)", .dim))")
     }
-    let temperatures = grouped(hardware.temperatures()).map {
+    let temperatures = grouped(readings).map {
         "\(paint($0.group.rawValue, .dim)) \(style.temperature($0.hottest, $0.group))"
     }
     if !temperatures.isEmpty { lines += ["", temperatures.joined(separator: "   ")] }
-    return lines.joined(separator: "\n")
+    return lines
 }
 
-func sensorsText(_ hardware: Hardware, all: Bool) throws -> String {
-    let readings = hardware.temperatures()
+func sensorsText(_ readings: [Reading], all: Bool) throws -> String {
     guard !readings.isEmpty else { throw Failure("No temperature sensors could be read.") }
     if all {
         return readings.sorted { ($1.celsius, $0.key) < ($0.celsius, $1.key) }.map { reading in
@@ -87,22 +90,23 @@ func listPresets(_ hardware: Hardware) throws {
     }
 }
 
-func addPreset(_ name: String, _ speed: String) throws {
+/// Returns a sentence saying what changed.
+func addPreset(_ name: String, _ speed: String) throws -> String {
     let store = PresetStore.forCurrentUser()
     try validatePresetName(name)
     guard case .percent(let percent) = try Speed(speed) else { throw Failure("Presets use a percentage, such as 60%.") }
     var presets = try store.load()
     let old = presets.updateValue(percent, forKey: name)
     try store.save(presets)
-    print("\(paint("✓", .green)) \(old.map { "Changed \(name) from \($0)% to \(percent)%" } ?? "Created \(name) at \(percent)%")")
+    return "\(paint("✓", .green)) \(old.map { "Changed \(name) from \($0)% to \(percent)%" } ?? "Created \(name) at \(percent)%")"
 }
 
-func deletePreset(_ name: String) throws {
+func deletePreset(_ name: String) throws -> String {
     let store = PresetStore.forCurrentUser()
     var presets = try store.load()
     guard let old = presets.removeValue(forKey: name) else { throw Failure("There's no preset called \"\(name)\".") }
     try store.save(presets)
-    print("\(paint("✓", .green)) Deleted \(name) (\(old)%)")
+    return "\(paint("✓", .green)) Deleted \(name) (\(old)%)"
 }
 
 func presetPercent(_ name: String) throws -> Int {
@@ -233,114 +237,6 @@ func hold(_ hardware: Hardware, _ wanted: [Int: Double], full: [Int: Double], la
     }
 }
 
-// MARK: Menu
-
-func pickDuration() throws -> [String]? {
-    let forever = "until I change it", custom = "custom"
-    let choices = ["15m", "30m", "1h", "2h"].map { Choice(name: $0, detail: "Then back to auto") }
-        + [Choice(name: custom, detail: "Type a duration"), Choice(name: forever, detail: "No timer and no overheating check")]
-    while let choice = try pick("For how long?", choices) {
-        if choice.name == forever { return [] }
-        if choice.name != custom { return ["--for", choice.name] }
-        if let typed = ask("Duration, such as 45m", parse: { _ = try parseDuration($0); return $0 }) { return ["--for", typed] }
-    }
-    return nil
-}
-
-/// Replaces this process with the same program running as root.
-func runAsRoot(_ arguments: [String]) throws -> Never {
-    guard let path = Bundle.main.executableURL?.resolvingSymlinksInPath().path else { throw Failure("Couldn't find the fan program.") }
-    // A second sudo would lose track of whose presets to use, so skip it when already root.
-    let command = geteuid() == 0 ? [path] : ["/usr/bin/sudo", "--", path]
-    print(paint("$ sudo fan \(arguments.joined(separator: " "))", .dim))
-    fflush(stdout)
-    // Ignored signals carry over to the new program, so put the defaults back.
-    restoreDefaultSignals()
-    var argv: [UnsafeMutablePointer<CChar>?] = (command + arguments).map { strdup($0) }
-    argv.append(nil)
-    execv(command[0], argv)
-    throw Failure("Couldn't start \(command[0]).")
-}
-
-func menu(_ hardware: Hardware) throws {
-    term_catch_signals()
-    print("\n\(style.gradient("FAN - Fan control for your Mac"))\n")
-    let fans = try hardware.fans()
-    let average = fans.map { $0.limits.percent(rpm: $0.actual) }.reduce(0, +) / fans.count
-    let mode = fans.contains(where: \.isManual) ? paint("Manual", .yellow) : paint("Auto", .green)
-    let cpu = hardware.hottestCPU().map { "    CPU \(style.temperature($0, .cpu))" } ?? ""
-    print("Fans \(average)% · \(mode)\(cpu)\n")
-
-    var last: String?
-    while let command = try pickOrAct("Select a command", [
-        Choice(name: "status", detail: "Fan speeds and key temperatures"),
-        Choice(name: "sensors", detail: "Temperatures by group"),
-        Choice(name: "presets", detail: "Apply, add, edit or delete presets"),
-        Choice(name: "set", detail: "Set a speed once"),
-        Choice(name: "auto", detail: "Give control back to macOS"),
-        Choice(name: "help", detail: "View all commands and details"),
-    ], startAt: last)?.choice?.name {
-        last = command
-        // The presets and set screens come back here when the user goes back.
-        switch command {
-        case "status": return print(try statusText(hardware))
-        case "sensors": return print(try sensorsText(hardware, all: false))
-        case "auto": try runAsRoot(["auto"])
-        case "presets": try presetsScreen()
-        case "set": try setScreen(fans.map(\.limits))
-        default: return print(usage)
-        }
-    }
-}
-
-func setScreen(_ limits: [Limits]) throws {
-    try requireTestedChip(currentChip())
-    let speeds = ["25%", "40%", "60%", "80%", "100%"].map { Choice(name: $0) } + [Choice(name: "custom", detail: "Type a speed")]
-    while var speed = try pick("How fast?", speeds)?.name {
-        if speed == "custom" {
-            guard let typed = ask("Speed, such as 55% or 3500", parse: { _ = try targets(for: Speed($0), limits: limits); return $0 }) else { continue }
-            speed = typed
-        }
-        if let duration = try pickDuration() { try runAsRoot(["set", speed] + duration) }
-    }
-}
-
-func presetsScreen() throws {
-    let shortcuts = [Shortcut(key: "a", label: "add", needsChoice: false), Shortcut(key: "e", label: "edit"), Shortcut(key: "d", label: "delete")]
-    func askSpeed(_ prompt: String) -> String? {
-        ask(prompt) { text in
-            guard case .percent = try Speed(text) else { throw Failure("Presets use a percentage, such as 60%.") }
-            return text
-        }
-    }
-    var last: String?
-    while true {
-        let choices = try PresetStore.forCurrentUser().load().sorted(by: slowestFirst)
-            .map { Choice(name: $0.key, detail: String(format: "%3d%%", $0.value)) }
-        guard let picked = try pickOrAct("Presets", choices, enter: "apply", shortcuts: shortcuts, startAt: last) else { return }
-        let name = picked.choice?.name
-        last = name
-        do {
-            switch (picked.key, name) {
-            case ("a", _):
-                guard let new = ask("Name", parse: { try validatePresetName($0); return $0 }), let speed = askSpeed("Speed, such as 60%") else { break }
-                try addPreset(new, speed)
-                last = new
-            case ("e", let name?):
-                if let speed = askSpeed("New speed for \(name)") { try addPreset(name, speed) }
-            case ("d", let name?):
-                if try confirm("Delete \(name)?") { try deletePreset(name) }
-            case (_, let name?):
-                try requireTestedChip(currentChip())
-                if let duration = try pickDuration() { try runAsRoot(["use", name] + duration) }
-            default: break
-            }
-        } catch let failure as Failure {
-            printError(failure.message)
-        }
-    }
-}
-
 // MARK: Command line
 
 struct Arguments {
@@ -372,7 +268,7 @@ func run(_ arguments: [String]) throws {
     case nil:
         let hardware = try Hardware()
         let interactive = isatty(STDIN_FILENO) == 1 && isatty(STDOUT_FILENO) == 1 && ProcessInfo.processInfo.environment["TERM"] != "dumb"
-        if interactive { try menu(hardware) } else { print(try statusText(hardware)) }
+        if interactive { try LiveScreen(hardware).run() } else { print(try statusText(hardware)) }
     case "help", "--help", "-h":
         print(usage)
     case "status":
@@ -384,17 +280,17 @@ func run(_ arguments: [String]) throws {
         let parsed = try Arguments(rest, flags: ["--all", "--watch"])
         try parsed.expect(0, "fan sensors [--all] [--watch]")
         let hardware = try Hardware()
-        try show(watch: parsed.flags.contains("--watch")) { try sensorsText(hardware, all: parsed.flags.contains("--all")) }
+        try show(watch: parsed.flags.contains("--watch")) { try sensorsText(hardware.temperatures(), all: parsed.flags.contains("--all")) }
     case "preset":
         let parsed = try Arguments(rest)
         switch parsed.words.first {
         case nil, "list": try listPresets(Hardware())
         case "add":
             try parsed.expect(3, "fan preset add <name> <speed%>")
-            try addPreset(parsed.words[1], parsed.words[2])
+            print(try addPreset(parsed.words[1], parsed.words[2]))
         case "delete":
             try parsed.expect(2, "fan preset delete <name>")
-            try deletePreset(parsed.words[1])
+            print(try deletePreset(parsed.words[1]))
         default: throw Failure("Usage: fan preset list | add <name> <speed%> | delete <name>")
         }
     case "--version", "version":

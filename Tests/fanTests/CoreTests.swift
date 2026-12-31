@@ -55,6 +55,21 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(check(left: 0, fans: [.changed, .ours]), .changedElsewhere)
     }
 
+    func testActivePreset() {
+        func fans(_ a: Double, _ b: Double, manual: Bool = true) -> [Fan] {
+            zip(limits, [a, b]).enumerated().map { Fan(index: $0.offset, actual: 0, limits: $0.element.0, isManual: manual, target: $0.element.1) }
+        }
+        let presets = ["quiet": 25, "max": 100]
+        XCTAssertEqual(activePresets(fans(2198, 2310), presets), ["quiet"])
+        XCTAssertEqual(activePresets(fans(2198, 4744), presets), [])
+        XCTAssertEqual(activePresets(fans(2198, 2310, manual: false), presets), [])
+    }
+
+    func testClipIgnoresColorCodes() {
+        XCTAssertEqual(clip("\u{1B}[31mhello\u{1B}[0m world", 3), "\u{1B}[31mhel\u{1B}[0m")
+        XCTAssertEqual(clip("hello", 10), "hello")
+    }
+
     func testPresets() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

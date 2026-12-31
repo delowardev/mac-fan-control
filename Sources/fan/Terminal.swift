@@ -65,27 +65,35 @@ func emit(_ text: String) {
     fflush(stdout)
 }
 
-func restoreDefaultSignals() {
-    for number in [SIGINT, SIGTERM, SIGHUP, SIGQUIT, SIGTSTP, SIGPIPE] { signal(number, SIG_DFL) }
-}
-
-// MARK: Picker
-
-struct Choice {
-    let name: String
-    var detail = ""
+/// Cuts text to a visible width, leaving color codes intact.
+func clip(_ text: String, _ width: Int) -> String {
+    var out = "", visible = 0, inCode = false
+    for character in text {
+        if character == "\u{1B}" { inCode = true }
+        if inCode {
+            out.append(character)
+            if character.isLetter { inCode = false }
+        } else if visible < width {
+            out.append(character)
+            visible += 1
+        }
+    }
+    return out
 }
 
 enum Key: Equatable {
-    case up, down, enter, escape, backspace, quit, other
+    case up, down, left, right, enter, escape, backspace, quit, other
     case character(Character)
 }
 
-func readKey() -> Key {
-    var byte = -1
+/// The next key, or nil if none is pressed within the time given.
+func readKey(timeout milliseconds: Int) -> Key? {
+    var byte = -1, waited = 0
     while byte == -1 {
         if term_stop_requested() { return .quit }
+        if waited >= milliseconds { return nil }
         byte = Int(term_read_byte(100))
+        waited += 100
     }
     switch byte {
     case -2, 3, 4: return .quit
@@ -98,111 +106,7 @@ func readKey() -> Key {
         // Read the whole sequence, so keys we don't use leave nothing behind.
         var final = term_read_byte(50)
         while (48...59).contains(final) { final = term_read_byte(50) }
-        return final == 65 ? .up : final == 66 ? .down : .other
+        return [65: .up, 66: .down, 67: .right, 68: .left][final] ?? .other
     default: return .other
-    }
-}
-
-/// Thrown on Ctrl-C, to leave the menu from any screen.
-struct Quit: Error {}
-
-/// Arrow-key list with search. Returns nil when the user goes back.
-func pick(_ prompt: String, _ choices: [Choice]) throws -> Choice? {
-    try pickOrAct(prompt, choices)?.choice
-}
-
-struct Shortcut {
-    let key: Character
-    let label: String
-    var needsChoice = true
-}
-
-/// Arrow-key list. With shortcuts, letters run them instead of searching, and `key` says which one was pressed.
-func pickOrAct(_ prompt: String, _ choices: [Choice], enter: String = "select", shortcuts: [Shortcut] = [],
-               startAt: String? = nil) throws -> (choice: Choice?, key: Character?)? {
-    guard term_raw_on() else { return nil }
-    emit("\u{1B}[?25l")
-    var query = "", drawn = 0
-    var selected = choices.firstIndex { $0.name == startAt } ?? 0
-    let showsDetails = !shortcuts.isEmpty, nameWidth = choices.map(\.name.count).max() ?? 0
-
-    func erase() { emit(drawn > 0 ? "\u{1B}[\(drawn)A\r\u{1B}[J" : "") }
-    defer {
-        erase()
-        emit("\u{1B}[?25h")
-        term_raw_off()
-    }
-
-    while true {
-        let matches = choices.filter { query.isEmpty || $0.name.lowercased().contains(query.lowercased()) }
-        selected = min(selected, max(matches.count - 1, 0))
-
-        var columns: Int32 = 0, rows: Int32 = 0
-        term_size(&columns, &rows)
-        // Lines that wrap would break redrawing, so everything is cut to fit.
-        let width = max(Int(columns) - 1, 10), height = max(Int(rows) - 8, 3)
-        let first = max(0, min(selected - height / 2, matches.count - height))
-
-        let heading = shortcuts.isEmpty ? "\(prompt) (↑/↓, Enter to \(enter), type to search): \(query)" : prompt
-        var lines = [String(heading.prefix(width)), ""]
-        for (index, choice) in matches.enumerated().dropFirst(first).prefix(height) {
-            let isSelected = index == selected
-            let label = showsDetails ? pad(choice.name, nameWidth) : "\(choice.name)\(isSelected && !choice.detail.isEmpty ? ":" : "")"
-            let name = String(label.prefix(max(width - 4, 1)))
-            let detail = isSelected || showsDetails ? String(choice.detail.prefix(max(width - 5 - name.count, 0))) : ""
-            lines.append("  \(isSelected ? paint("›", .dim) : " ") \(paint(name, isSelected ? .accent : nil)) \(paint(detail, .dim))")
-        }
-        if matches.isEmpty { lines.append(paint(choices.isEmpty ? "    Nothing here yet" : "    No matches", .dim)) }
-        if !shortcuts.isEmpty {
-            let usable = shortcuts.filter { !$0.needsChoice || !matches.isEmpty }.map { "\($0.key) \($0.label)" }
-            let hints = (matches.isEmpty ? [] : ["Enter \(enter)"]) + usable + ["Esc back"]
-            lines += ["", paint(String("  \(hints.joined(separator: " · "))".prefix(width)), .dim)]
-        }
-
-        erase()
-        emit(lines.joined(separator: "\n") + "\n")
-        drawn = lines.count
-
-        switch readKey() {
-        case .up: selected = matches.isEmpty ? 0 : (selected + matches.count - 1) % matches.count
-        case .down: selected = matches.isEmpty ? 0 : (selected + 1) % matches.count
-        case .enter: if !matches.isEmpty { return (matches[selected], nil) }
-        case .backspace: query = String(query.dropLast()); selected = 0
-        case .character(let character) where !shortcuts.isEmpty:
-            guard let shortcut = shortcuts.first(where: { $0.key == Character(character.lowercased()) }) else { break }
-            if matches.isEmpty, shortcut.needsChoice { break }
-            return (matches.isEmpty ? nil : matches[selected], shortcut.key)
-        case .character(let character): query.append(character); selected = 0
-        case .escape:
-            if query.isEmpty { return nil }
-            query = ""
-        case .quit: throw Quit()
-        case .other: break
-        }
-    }
-}
-
-/// Asks a yes or no question. Anything but y means no.
-func confirm(_ question: String) throws -> Bool {
-    guard term_raw_on() else { return false }
-    emit("\(question) (y/N) ")
-    defer {
-        emit("\r\u{1B}[K")
-        term_raw_off()
-    }
-    let key = readKey()
-    if key == .quit { throw Quit() }
-    return key == .character("y") || key == .character("Y")
-}
-
-/// Asks for a line of text until `parse` accepts it. An empty answer backs out.
-func ask<T>(_ prompt: String, parse: (String) throws -> T) -> T? {
-    // Typing happens in normal terminal mode, so Ctrl-C can simply end the program here.
-    restoreDefaultSignals()
-    defer { term_catch_signals() }
-    while true {
-        emit("\(prompt): ")
-        guard let line = readLine()?.trimmingCharacters(in: .whitespaces), !line.isEmpty else { return nil }
-        do { return try parse(line) } catch let failure as Failure { printError(failure.message) } catch { return nil }
     }
 }

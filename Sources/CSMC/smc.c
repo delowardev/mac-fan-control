@@ -2,9 +2,11 @@
 #include <IOKit/IOKitLib.h>
 #include <errno.h>
 #include <signal.h>
+#include <spawn.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -146,7 +148,8 @@ bool term_raw_on(void) {
     next.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ISIG | IEXTEN);
     next.c_cc[VMIN] = 1;
     next.c_cc[VTIME] = 0;
-    raw = tcsetattr(STDIN_FILENO, TCSADRAIN, &next) == 0;
+    // Flush, so keys pressed while another program was running aren't acted on.
+    raw = tcsetattr(STDIN_FILENO, TCSAFLUSH, &next) == 0;
     return raw;
 }
 
@@ -160,4 +163,29 @@ void term_size(int *columns, int *rows) {
     bool known = ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0;
     *columns = known && size.ws_col ? size.ws_col : 80;
     *rows = known && size.ws_row ? size.ws_row : 24;
+}
+
+int term_run(char *const argv[]) {
+    extern char **environ;
+    // Ignored signals carry over to the new program, so give it the defaults.
+    sigset_t defaults;
+    sigemptyset(&defaults);
+    int numbers[] = {SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGTSTP, SIGPIPE};
+    for (int i = 0; i < 6; i++) sigaddset(&defaults, numbers[i]);
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    posix_spawnattr_setsigdefault(&attributes, &defaults);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGDEF);
+
+    signal(SIGINT, SIG_IGN);
+    signal(SIGQUIT, SIG_IGN);
+    pid_t child;
+    int status = -1;
+    if (posix_spawn(&child, argv[0], NULL, &attributes, argv, environ) == 0) {
+        while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+        status = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    }
+    posix_spawnattr_destroy(&attributes);
+    term_catch_signals();
+    return status;
 }

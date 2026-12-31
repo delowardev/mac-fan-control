@@ -29,4 +29,9 @@ bool term_raw_on(void);
 void term_raw_off(void);
 void term_size(int *columns, int *rows);
 
+
+/// Runs a program in this terminal and waits for it. Ctrl-C reaches only that program.
+/// Returns its exit status, or -1 if it couldn't start or was killed.
+int term_run(char *const argv[]);
+
 #endif

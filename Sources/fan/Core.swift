@@ -177,6 +177,14 @@ func validatePresetName(_ name: String) throws {
     }
 }
 
+/// Presets whose speeds match what every fan is set to right now.
+func activePresets(_ fans: [Fan], _ presets: [String: Int]) -> [String] {
+    guard fans.allSatisfy(\.isManual) else { return [] }
+    return presets.filter { preset in
+        fans.allSatisfy { abs($0.target - $0.limits.rpm(percent: preset.value)) <= 1.5 }
+    }.map(\.key).sorted()
+}
+
 struct PresetStore {
     /// Used until the first change is saved, so deleting one of these sticks.
     static let defaults = ["quiet": 25, "balanced": 50, "cool": 75, "max": 100]

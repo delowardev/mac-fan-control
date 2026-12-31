@@ -19,7 +19,28 @@ A Homebrew install is planned.
 
 ## Use
 
-Run `fan` on its own for a menu. Its presets screen lists your presets: Enter applies one, `a` adds, `e` edits, `d` deletes and Esc goes back. Or use the commands directly:
+Run `fan` on its own for a live screen with fan speeds, temperatures and your presets:
+
+```text
+Mode   Manual · balanced
+
+Fan 1  ██████████░░░░░░░░░░  50%   2898 RPM  (1499–4296)
+Fan 2  ██████████░░░░░░░░░░  50%   3122 RPM  (1499–4744)
+
+CPU 74°   GPU 62°   SSD 33°   Battery 34°
+
+    Auto      macOS controls the fans
+    quiet      25%
+› ● balanced   50%
+    cool       75%
+    max       100%
+
+Timer  ‹ 30m ›  then back to auto
+```
+
+`●` marks what the fans are doing now. Enter applies the chosen line with the timer shown, ←/→ changes the timer, and `?` lists the other shortcuts. You don't need `sudo` to open it; it asks for your password when you change the fans.
+
+Or use the commands directly:
 
 ```sh
 fan status                       # fan speeds and key temperatures

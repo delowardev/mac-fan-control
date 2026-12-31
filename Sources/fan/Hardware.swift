@@ -14,6 +14,7 @@ struct Fan {
     let actual: Double
     let limits: Limits
     let isManual: Bool
+    let target: Double
     var name: String { "Fan \(index + 1)" }
 }
 
@@ -49,10 +50,10 @@ final class Hardware {
         guard count > 0 else { throw Failure("This Mac has no fans.") }
         return try (0..<Int(count)).map { i in
             guard let actual = float("F\(i)Ac"), let low = float("F\(i)Mn"), let high = float("F\(i)Mx"),
-                  let mode = byte("F\(i)Md"), low > 0, high > low else {
+                  let mode = byte("F\(i)Md"), let target = float("F\(i)Tg"), low > 0, high > low else {
                 throw Failure("Fan \(i + 1) reports data this version doesn't understand.")
             }
-            return Fan(index: i, actual: actual, limits: Limits(min: low, max: high), isManual: mode == 1)
+            return Fan(index: i, actual: actual, limits: Limits(min: low, max: high), isManual: mode == 1, target: target)
         }
     }
 
