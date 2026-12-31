@@ -126,18 +126,21 @@ func requireRoot(_ arguments: [String]) throws {
     }
 }
 
-func warnAboutOtherApp() {
+/// A warning if another app may be setting the fans too.
+func otherAppWarning() -> String? {
     let search = Process()
     search.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
     // Matches the app itself, not its helper, which keeps running after the app quits.
     search.arguments = ["-x", "Macs Fan Control"]
     search.standardOutput = FileHandle.nullDevice
     search.standardError = FileHandle.nullDevice
-    guard (try? search.run()) != nil else { return }
+    guard (try? search.run()) != nil else { return nil }
     search.waitUntilExit()
-    if search.terminationStatus == 0 {
-        printError("Macs Fan Control is open and may override this. Quit it if the fans don't follow.", symbol: "!", color: .yellow)
-    }
+    return search.terminationStatus == 0 ? "Macs Fan Control is open and may override this. Quit it if the fans don't follow." : nil
+}
+
+func warnAboutOtherApp() {
+    if let warning = otherAppWarning() { printError(warning, symbol: "!", color: .yellow) }
 }
 
 func restoreAll(_ hardware: Hardware) throws {
@@ -146,7 +149,8 @@ func restoreAll(_ hardware: Hardware) throws {
     print("\(paint("✓", .green)) macOS is controlling the fans again")
 }
 
-func control(_ hardware: Hardware, _ arguments: [String], label: String, speed: Speed, fanNumber: Int?, seconds: Int?) throws {
+func control(_ hardware: Hardware, _ arguments: [String], label: String, preset: String?, speed: Speed, fanNumber: Int?, seconds: Int?,
+             live: Bool, staysStill: Bool) throws {
     let fans = try hardware.fans()
     if let fanNumber, !fans.contains(where: { $0.index == fanNumber - 1 }) {
         throw Failure("There's no fan \(fanNumber). This Mac has \(fans.count).")
@@ -156,9 +160,18 @@ func control(_ hardware: Hardware, _ arguments: [String], label: String, speed: 
     let wanted = Dictionary(uniqueKeysWithValues: zip(chosen.map(\.index), rpms))
     try requireRoot(arguments)
 
-    warnAboutOtherApp()
     // Must come before the first write, so nothing can end the process with the fans in manual.
     term_catch_signals()
+    var screen: LiveScreen?, timedRun = LiveScreen.Run(preset: preset, label: preset ?? label, secondsLeft: seconds ?? 0)
+    if live, seconds != nil {
+        timedRun.warning = otherAppWarning().map { "! \($0)" }
+        let ready = try LiveScreen(hardware, showing: timedRun, staysStill: staysStill)
+        // Also before the first write, because this waits for the terminal.
+        if term_raw_on() { screen = ready }
+    } else {
+        warnAboutOtherApp()
+    }
+    defer { term_raw_off() }
     try hardware.apply(wanted)
 
     let summary = chosen.map { "\($0.name) \(Int(wanted[$0.index]!)) RPM" }.joined(separator: ", ")
@@ -168,14 +181,16 @@ func control(_ hardware: Hardware, _ arguments: [String], label: String, speed: 
         return
     }
     let full = Dictionary(uniqueKeysWithValues: chosen.map { ($0.index, $0.limits.max) })
-    try hold(hardware, wanted, full: full, label: label, summary: summary, seconds: seconds)
+    try hold(hardware, wanted, full: full, label: label, summary: summary, seconds: seconds, screen: screen, timedRun: timedRun)
 }
 
 /// Waits for the end of a timed run, then gives back every fan that is still ours.
 /// If the CPU overheats, the fans go to `full` speed for the rest of the run. Auto could be slower than the preset.
-func hold(_ hardware: Hardware, _ wanted: [Int: Double], full: [Int: Double], label: String, summary: String, seconds: Int) throws {
-    var wanted = wanted, label = label, spedUp = false
+func hold(_ hardware: Hardware, _ wanted: [Int: Double], full: [Int: Double], label: String, summary: String, seconds: Int,
+          screen: LiveScreen?, timedRun: LiveScreen.Run) throws {
+    var wanted = wanted, label = label, spedUp = false, timedRun = timedRun, cancelled = false
     let isTerminal = isatty(STDOUT_FILENO) == 1
+    screen?.startDrawing()
     // ContinuousClock keeps counting while the Mac sleeps.
     let timer = ContinuousClock(), end = timer.now + .seconds(seconds)
     var hotChecks = 0, missingChecks = 0, reason: Outcome?
@@ -187,12 +202,13 @@ func hold(_ hardware: Hardware, _ wanted: [Int: Double], full: [Int: Double], la
         missingChecks = cpu == nil ? missingChecks + 1 : 0
         hotChecks = (cpu ?? 0) >= overheatLimit ? hotChecks + 1 : 0
         let fans = wanted.map { hardware.ownership($0.key, rpm: $0.value) }
-        reason = outcome(stopRequested: term_stop_requested(), secondsLeft: left, fans: fans,
+        reason = outcome(stopRequested: cancelled || term_stop_requested(), secondsLeft: left, fans: fans,
                          missingChecks: missingChecks)
         if reason != nil { break }
 
         if hotChecks >= patience, wanted != full {
             do { try hardware.apply(full) } catch {
+                defer { screen?.stopDrawing(); if screen != nil { emit("\u{1B}[H\u{1B}[J") } }
                 // apply only gives back the fans it reached, so make sure none stays at the old speed.
                 try hardware.restoreAuto(Array(full.keys))
                 throw error
@@ -200,7 +216,16 @@ func hold(_ hardware: Hardware, _ wanted: [Int: Double], full: [Int: Double], la
             wanted = full
             spedUp = true
             label += " → 100%, CPU hot"
+            timedRun.label += " → 100%, CPU hot"
+            timedRun.spedUp = true
             if !isTerminal { print("The CPU stayed at \(Int(overheatLimit))° or more, so the fans are at full speed."); fflush(stdout) }
+        }
+
+        if let screen {
+            timedRun.secondsLeft = left
+            screen.update(timedRun)
+            cancelled = screen.waitForCancel()
+            continue
         }
 
         // Skipping frames while output is paused keeps a blocked terminal from freezing the timer.
@@ -223,6 +248,16 @@ func hold(_ hardware: Hardware, _ wanted: [Int: Double], full: [Int: Double], la
     // Restore before printing: the terminal may already be gone.
     let ours = wanted.filter { hardware.ownership($0.key, rpm: $0.value) != .changed }.map(\.key)
     let restored = Result { try hardware.restoreAuto(ours) }
+    if let screen {
+        screen.stopDrawing()
+        term_raw_off()
+        // The screen that started this run draws over a normal ending, but waits for a failure to be read.
+        if case .success = restored, reason == .stopped || (reason == .timeUp && !spedUp) { return }
+        emit("\u{1B}[H\u{1B}[J\u{1B}[?25h")
+        try restored.get()
+        if reason == .timeUp { throw Failure("Time's up and the fans are back on auto. The CPU stayed at \(Int(overheatLimit))° or more, so they ran at full speed.") }
+        if reason == .changedElsewhere { throw Failure("Something else changed the fans, so the timer stopped and left that change alone.") }
+    }
     if isTerminal { emit("\r\u{1B}[K") }
     try restored.get()
     if spedUp, isTerminal {
@@ -299,8 +334,10 @@ func run(_ arguments: [String]) throws {
     case "use", "set":
         try requireTestedChip(currentChip())
         let isPreset = arguments[0] == "use"
-        let parsed = try Arguments(rest, values: isPreset ? ["--for"] : ["--for", "--fan"])
+        // The live screen adds these flags to keep itself on screen during a run.
+        let parsed = try Arguments(rest, flags: ["--live", "--still", "--plain"], values: isPreset ? ["--for"] : ["--for", "--fan"])
         try parsed.expect(1, isPreset ? "sudo fan use <preset> [--for 30m]" : "sudo fan set <speed> [--for 30m] [--fan 1]")
+        if parsed.flags.contains("--plain") { setenv("NO_COLOR", "1", 1) }
         let seconds = try parsed.values["--for"].map(parseDuration)
         let fanNumber = try parsed.values["--fan"].map { text -> Int in
             guard let number = Int(text), number > 0 else { throw Failure("--fan needs a number, such as 1.") }
@@ -309,7 +346,8 @@ func run(_ arguments: [String]) throws {
         let word = parsed.words[0]
         let speed = isPreset ? Speed.percent(try presetPercent(word)) : try Speed(word)
         try control(Hardware(), arguments, label: isPreset ? "\(word) · \(speed.label)" : speed.label,
-                    speed: speed, fanNumber: fanNumber, seconds: seconds)
+                    preset: isPreset ? word : nil, speed: speed, fanNumber: fanNumber, seconds: seconds,
+                    live: parsed.flags.contains("--live"), staysStill: parsed.flags.contains("--still"))
     case "auto":
         try Arguments(rest).expect(0, "sudo fan auto")
         try requireRoot(arguments)

@@ -34,6 +34,17 @@ struct Style {
         }.joined() + "\u{1B}[0m"
     }
 
+    /// The title's colors flowing through the text. `phase` moves them along, one full cycle per 1.0.
+    func flowing(_ text: String, phase: Double) -> String {
+        guard trueColor else { return paint(text, .accent) }
+        let start = (88.0, 146.0, 255.0), end = (232.0, 150.0, 255.0)
+        return "\u{1B}[1m" + text.enumerated().map { index, character in
+            let t = (1 + cos(2 * .pi * (Double(index) / 16 - phase))) / 2
+            let mix = { (a: Double, b: Double) in Int((a + (b - a) * t).rounded()) }
+            return "\u{1B}[38;2;\(mix(start.0, end.0));\(mix(start.1, end.1));\(mix(start.2, end.2))m\(character)"
+        }.joined() + "\u{1B}[0m"
+    }
+
     func temperature(_ celsius: Double, _ group: SensorGroup, decimals: Int = 0) -> String {
         paint(String(format: "%.\(decimals)f°", celsius), color(celsius, group))
     }
@@ -48,9 +59,9 @@ struct Style {
 
 let style = Style.current
 
-/// Shortcuts with the keys in color and what they do in gray.
-func shortcuts(_ items: [(key: String, action: String)]) -> String {
-    items.map { "\(paint($0.key, .accent)) \(paint($0.action, .dim))" }.joined(separator: paint(" · ", .dim))
+/// Shortcuts with the keys in color and what they do in gray. Faded ones are all gray.
+func shortcuts(_ items: [(key: String, action: String)], faded: Bool = false) -> String {
+    items.map { "\(paint($0.key, faded ? .dim : .accent)) \(paint($0.action, .dim))" }.joined(separator: paint(" · ", .dim))
 }
 
 func paint(_ text: String, _ color: Color?) -> String { style.paint(text, color) }

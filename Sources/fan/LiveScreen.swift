@@ -5,6 +5,16 @@ import Foundation
 final class LiveScreen {
     private enum Page { case home, sensors, help }
 
+    /// A timed run to show in place of the timer choices.
+    struct Run {
+        /// Nil for a speed that isn't a preset.
+        let preset: String?
+        var label: String
+        var secondsLeft: Int
+        var spedUp = false
+        var warning: String?
+    }
+
     private let hardware: Hardware
     private var fans: [Fan] = []
     private var readings: [Reading] = []
@@ -21,12 +31,32 @@ final class LiveScreen {
 
     private var showsFan = style.enabled && PresetStore.forCurrentUser().showsAnimation
     /// macOS's Reduce Motion setting keeps the fan still.
-    private let staysStill = CFPreferencesCopyAppValue("reduceMotion" as CFString, "com.apple.universalaccess" as CFString) as? Bool ?? false
+    private let staysStill: Bool
+    private static let reducesMotion = CFPreferencesCopyAppValue("reduceMotion" as CFString, "com.apple.universalaccess" as CFString) as? Bool ?? false
     private var angle = 0.4
     private var lastTurn = Date()
     private var isTurning = false
 
-    init(_ hardware: Hardware) { self.hardware = hardware }
+    private var timedRun: Run?
+    /// The row the last footer was drawn on.
+    private var footerRow = 1
+    private let lock = NSLock()
+    private var isDrawing = false, isFinished = false
+    private let drawingEnded = DispatchSemaphore(value: 0)
+
+    init(_ hardware: Hardware) {
+        self.hardware = hardware
+        staysStill = Self.reducesMotion
+    }
+
+    /// Shows a timed run. `staysStill` is passed in because root has its own Reduce Motion setting.
+    init(_ hardware: Hardware, showing timedRun: Run, staysStill: Bool) throws {
+        self.hardware = hardware
+        self.staysStill = staysStill
+        self.timedRun = timedRun
+        selected = timedRun.preset
+        try refresh()
+    }
 
     func run() throws {
         try refresh()
@@ -59,9 +89,56 @@ final class LiveScreen {
         }
     }
 
+    // MARK: Timed runs
+
+    /// Draws on its own thread, so a terminal that stops accepting output can't hold up the run's checks.
+    func startDrawing() {
+        isDrawing = true
+        emit("\u{1B}[?25l")
+        Thread.detachNewThread { [self] in
+            while true {
+                lock.lock()
+                let text = isFinished ? nil : frame(), pause: UInt32 = isTurning || (style.trueColor && !staysStill) ? 100_000 : 250_000
+                lock.unlock()
+                guard let text else { break }
+                emit(text)
+                usleep(pause)
+            }
+            drawingEnded.signal()
+        }
+    }
+
+    func update(_ timedRun: Run) {
+        let fans = try? hardware.fans(), readings = hardware.temperatures()
+        lock.lock()
+        defer { lock.unlock() }
+        self.timedRun = timedRun
+        if let fans { self.fans = fans }
+        self.readings = readings
+    }
+
+    func stopDrawing() {
+        guard isDrawing else { return }
+        isDrawing = false
+        lock.lock()
+        isFinished = true
+        lock.unlock()
+        _ = drawingEnded.wait(timeout: .now() + 1)
+    }
+
+    /// Waits a second, or until the run is cancelled.
+    func waitForCancel() -> Bool {
+        let end = Date().addingTimeInterval(1)
+        while Date() < end {
+            if let key = readKey(timeout: 100), key == .quit || key == .character("q") { return true }
+        }
+        return false
+    }
+
     // MARK: State
 
     private var active: String? {
+        if let preset = timedRun?.preset { return preset }
         let matches = activePresets(fans, Dictionary(uniqueKeysWithValues: presets.map { ($0.key, $0.value) }))
         return matches.first { $0 == lastApplied } ?? matches.first
     }
@@ -111,29 +188,34 @@ final class LiveScreen {
         }
     }
 
-    /// Runs a fan command as root in the normal screen, then comes back.
+    /// Runs a fan command as root. A timed run draws this same screen until it ends.
     private func change(_ command: [String]) throws {
         let isAuto = command == ["auto"]
         if !isAuto { try requireTestedChip(currentChip()) }
         guard let path = Bundle.main.executableURL?.resolvingSymlinksInPath().path else { throw Failure("Couldn't find the fan program.") }
-        let arguments = command + (isAuto || timer.isEmpty ? [] : ["--for", timer])
+        let isTimed = !isAuto && !timer.isEmpty
+        let arguments = command + (isTimed ? ["--for", timer] : [])
+        let hidden = isTimed ? ["--live"] + (staysStill ? ["--still"] : []) + (style.enabled ? [] : ["--plain"]) : []
         // A second sudo would lose track of whose presets to use, so skip it when already root.
-        let program = (geteuid() == 0 ? [path] : ["/usr/bin/sudo", "--", path]) + arguments
+        let program = (geteuid() == 0 ? [path] : ["/usr/bin/sudo", "--", path]) + arguments + hidden
 
-        close()
-        print(paint("$ sudo fan \(arguments.joined(separator: " "))", .dim))
-        fflush(stdout)
+        // The password is asked for where the shortcuts were.
+        draw(footer: "")
+        emit("\u{1B}[\(footerRow);1H\u{1B}[J\(paint("$ sudo fan \(arguments.joined(separator: " "))", .dim))\n\u{1B}[?25h")
+        term_raw_off()
         var argv: [UnsafeMutablePointer<CChar>?] = program.map { strdup($0) } + [nil]
         let status = term_run(&argv)
         argv.forEach { free($0) }
 
-        _ = open()
+        _ = term_raw_on()
+        emit("\u{1B}[?25l")
         if status != 0, !term_stop_requested() {
-            // The reason is on the normal screen, so go back there until it's been read.
-            emit("\u{1B}[?1049l\(paint("Press any key to go back.", .dim))")
+            // The reason is on screen, so leave it there until it's been read.
+            emit(paint("Press any key to go back.", .dim))
             while readKey(timeout: 60_000) == nil {}
-            emit("\r\u{1B}[K\u{1B}[?1049h")
-            message = paint("✗ That didn't finish normally.", .red)
+        } else if isTimed {
+            try refresh()
+            if !fans.contains(where: \.isManual) { message = "\(paint("✓", .green)) The fans are back on auto." }
         }
     }
 
@@ -188,7 +270,9 @@ final class LiveScreen {
         term_raw_off()
     }
 
-    private func draw(footer: String? = nil) {
+    private func draw(footer: String? = nil) { emit(frame(footer: footer)) }
+
+    private func frame(footer: String? = nil) -> String {
         var columns: Int32 = 0, rows: Int32 = 0
         term_size(&columns, &rows)
         var lines = [style.gradient("FAN - Fan control for your Mac"), ""]
@@ -199,11 +283,12 @@ final class LiveScreen {
             lines += table.components(separatedBy: "\n") + ["", paint("Every sensor: fan sensors --all", .dim), paint("Any key to go back", .dim)]
         case .help: lines += helpLines
         }
+        if footer != nil { footerRow = min(lines.count - 1, Int(rows)) }
         // One write per frame avoids flicker, and fitting the window avoids scrolling.
         var fitted = lines.prefix(max(Int(rows), 1)).map { clip($0, Int(columns)) + "\u{1B}[K" }
         isTurning = false
         if page == .home, showsFan { drawFan(over: &fitted, columns: Int(columns)) }
-        emit("\u{1B}[H" + fitted.joined(separator: "\r\n") + "\u{1B}[J")
+        return "\u{1B}[H" + fitted.joined(separator: "\r\n") + "\u{1B}[J"
     }
 
     /// Puts the spinning fan to the right of the text, or leaves it out when there isn't room.
@@ -225,7 +310,7 @@ final class LiveScreen {
 
     private func homeLines(rows: Int, footer: String?) -> [String] {
         let running = active, anyManual = fans.contains(where: \.isManual)
-        var lines = statusLines(fans, readings, running: fans.allSatisfy(\.isManual) ? running ?? "custom speed" : nil) + [""]
+        var lines = statusLines(fans, readings, running: timedRun?.label ?? (fans.allSatisfy(\.isManual) ? running ?? "custom speed" : nil)) + [""]
 
         let entries: [(name: String?, label: String, detail: String, isActive: Bool)] =
             [(nil, "Auto", "macOS controls the fans", !anyManual)]
@@ -235,9 +320,31 @@ final class LiveScreen {
         let height = max(rows - lines.count - 8, 1), row = entries.firstIndex { $0.name == selected } ?? 0
         let first = max(0, min(row - height / 2, entries.count - height))
         for entry in entries.dropFirst(first).prefix(height) {
-            let isSelected = entry.name == selected
-            lines.append("\(isSelected ? paint("›", .accent) : " ") \(entry.isActive ? paint("●", .green) : " ") "
+            // The arrow keys do nothing during a run, so the marker fades with the shortcuts.
+            let isSelected = entry.name == selected && timedRun == nil
+            let marker = isSelected ? paint("›", .accent) : entry.name != nil && entry.name == selected ? paint("›", .dim) : " "
+            if timedRun != nil, entry.isActive {
+                let phase = staysStill ? 0 : Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1000) * 0.5
+                lines.append("\(marker) \(paint("●", .green)) \(style.flowing("\(pad(entry.label, width))  \(entry.detail)", phase: phase))")
+                continue
+            }
+            lines.append("\(marker) \(entry.isActive ? paint("●", .green) : " ") "
                 + "\(paint(pad(entry.label, width), isSelected ? .accent : nil))  \(paint(entry.detail, .dim))")
+        }
+
+        if let timedRun {
+            let color: Color = timedRun.spedUp ? .hot : timedRun.secondsLeft <= 60 ? .late : .timer
+            let hot = "! The CPU stayed at \(Int(overheatLimit))° or more, so the fans are at full speed."
+            // Without color nothing can look faded, so only the key that works is listed.
+            let faded = style.enabled ? [
+                shortcuts([("Enter", "apply"), ("←/→", "timer"), ("a", "add"), ("e", "edit"), ("d", "delete")], faded: true),
+                shortcuts([("c", "custom speed"), ("s", "sensors"), ("?", "help")], faded: true) + paint(" · ", .dim),
+            ] : ["", ""]
+            return lines + [
+                "", "\(paint("Timer", .dim))  \(paint(clock(max(timedRun.secondsLeft, 0)), color))  \(paint("then back to auto", .dim))", "",
+                faded[0], faded[1] + shortcuts([("q", "cancel")]),
+                paint(timedRun.spedUp ? hot : timedRun.warning ?? "", .yellow),
+            ]
         }
 
         let note = timer.isEmpty ? paint("stays until you change it, no overheating check", .yellow) : paint("then back to auto", .dim)

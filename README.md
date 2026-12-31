@@ -63,7 +63,7 @@ CPU 74°   GPU 62°   SSD 33°   Battery 34°
 Timer  ‹ 30m ›  then back to auto
 ```
 
-`●` marks what the fans are doing now. Enter applies the chosen line with the timer shown, ←/→ changes the timer, and `?` lists the other shortcuts. A text fan spins beside the readings, faster as your fans speed up; `f` hides it. You don't need `sudo` to open it; it asks for your password when you change the fans.
+`●` marks what the fans are doing now. Enter applies the chosen line with the timer shown, ←/→ changes the timer, and `?` lists the other shortcuts. A text fan spins beside the readings, faster as your fans speed up; `f` hides it. During a timed run the screen stays open with the time left, and `q` cancels the run. You don't need `sudo` to open it; it asks for your password when you change the fans.
 
 Or use the commands directly:
 
@@ -89,7 +89,7 @@ Percentages cover each fan's own range, so 0% is its minimum speed, not off. On 
 
 macOS has no public way to control fans. `fan` uses undocumented controls that any macOS update could change. Use it at your own risk.
 
-- **Keep the terminal open during a timed run.** The fans go back to auto when time is up, you press Ctrl-C or you close the window.
+- **Keep the terminal open during a timed run.** The fans go back to auto when time is up, you press Ctrl-C (or `q` on the live screen), or you close the window.
 - **Timed runs switch to full speed if the CPU stays at 95° or more** for about 10 seconds. They stay there until time is up, then go back to auto. This has been tested in simulation only.
 - **Without `--for`, there is no overheating check.** The speed stays until you run `sudo fan auto`.
 - **If `fan` crashes or is force-quit, the fans can stay at a fixed speed.** Run `sudo fan auto` to fix that.

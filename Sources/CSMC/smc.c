@@ -139,11 +139,13 @@ bool term_can_write(void) {
 }
 
 static struct termios saved;
-static bool raw;
+static bool raw, has_saved;
 
 bool term_raw_on(void) {
     if (raw) return true;
-    if (tcgetattr(STDIN_FILENO, &saved) != 0) return false;
+    // Only the first time: a run that was force-quit could have left the terminal raw.
+    if (!has_saved && tcgetattr(STDIN_FILENO, &saved) != 0) return false;
+    has_saved = true;
     struct termios next = saved;
     next.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ISIG | IEXTEN);
     next.c_cc[VMIN] = 1;
