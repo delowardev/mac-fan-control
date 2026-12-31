@@ -55,14 +55,46 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(check(left: 0, fans: [.changed, .ours]), .changedElsewhere)
     }
 
-    func testActivePreset() {
-        func fans(_ a: Double, _ b: Double, manual: Bool = true) -> [Fan] {
-            zip(limits, [a, b]).enumerated().map { Fan(index: $0.offset, actual: 0, limits: $0.element.0, isManual: manual, target: $0.element.1) }
+    /// Feeds Smart one reading a second and returns its last answer.
+    private func run(_ smart: inout SmartSpeed, _ celsius: Double, seconds: Int) -> Int? {
+        (0..<seconds).map { _ in smart.next(celsius) }.last!
+    }
+
+    func testSmartFollowsTheTemperature() {
+        for (celsius, percent) in [(40.0, nil), (59, nil), (60, 30), (70, 60), (80, 85), (85, 100), (100, 100)] as [(Double, Int?)] {
+            var smart = SmartSpeed()
+            XCTAssertEqual(run(&smart, celsius, seconds: 10), percent, "\(celsius)°")
         }
-        let presets = ["quiet": 25, "max": 100]
-        XCTAssertEqual(activePresets(fans(2198, 2310), presets), ["quiet"])
-        XCTAssertEqual(activePresets(fans(2198, 4744), presets), [])
-        XCTAssertEqual(activePresets(fans(2198, 2310, manual: false), presets), [])
+    }
+
+    func testSmartIgnoresShortSpikesButReactsToHeat() {
+        var smart = SmartSpeed()
+        XCTAssertNil(run(&smart, 50, seconds: 5))
+        XCTAssertNil(smart.next(90))
+        XCTAssertNil(run(&smart, 50, seconds: 5))
+        XCTAssertNotNil(run(&smart, 75, seconds: 3))
+        XCTAssertEqual(run(&smart, 88, seconds: 3), 100)
+    }
+
+    func testSmartSlowsDownGently() {
+        var smart = SmartSpeed()
+        XCTAssertEqual(run(&smart, 90, seconds: 5), 100)
+        XCTAssertEqual(run(&smart, 81, seconds: 60), 100, "a small drop must not slow the fans")
+        var speeds: [Int] = [], seconds = 0
+        while let speed = smart.next(45), seconds < 100 { speeds.append(speed); seconds += 1 }
+        XCTAssertEqual(speeds, speeds.sorted(by: >))
+        XCTAssertTrue((25...40).contains(seconds), "took \(seconds)s")
+        XCTAssertNil(run(&smart, 45, seconds: 5), "stays on auto once cool")
+    }
+
+    func testTimers() throws {
+        XCTAssertEqual(Mode.smart.defaultTimer, "1h")
+        XCTAssertEqual(Mode.max.defaultTimer, "30m")
+        XCTAssertNil(Mode.auto.defaultTimer)
+        XCTAssertNil(try parseTimer("none"))
+        XCTAssertEqual(try parseTimer("1h"), 3600)
+        XCTAssertThrowsError(try parseTimer("never"))
+        XCTAssertNil(outcome(stopRequested: false, secondsLeft: nil, fans: [.ours], missingChecks: 0))
     }
 
     func testClipIgnoresColorCodes() {
@@ -70,20 +102,15 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(clip("hello", 10), "hello")
     }
 
-    func testPresets() throws {
+    func testAnimationSetting() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let store = PresetStore(file: folder.appendingPathComponent("fan/presets.json"))
-        XCTAssertEqual(try store.load(), PresetStore.defaults)
-        try store.save([:])
-        XCTAssertEqual(try store.load(), [:], "deleted defaults must not come back")
-        try store.save(["quiet": 25])
-        XCTAssertEqual(try store.load(), ["quiet": 25])
-        for bad in [#"{"quiet": 400}"#, #"{"bad name": 5}"#, "junk"] {
-            try Data(bad.utf8).write(to: store.file)
-            XCTAssertThrowsError(try store.load(), bad)
-        }
-        for bad in ["", "a b", "--for", "é", String(repeating: "a", count: 33)] { XCTAssertThrowsError(try validatePresetName(bad), bad) }
+        let settings = Settings(folder: folder)
+        XCTAssertTrue(settings.showsAnimation)
+        try settings.setShowsAnimation(false)
+        XCTAssertFalse(settings.showsAnimation)
+        try settings.setShowsAnimation(true)
+        XCTAssertTrue(settings.showsAnimation)
     }
 
     func testFanArtTurnsAndKeepsItsShape() {

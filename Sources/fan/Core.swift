@@ -78,6 +78,9 @@ func targets(for speed: Speed, limits: [Limits]) throws -> [Double] {
 
 // MARK: Durations
 
+/// Like `parseDuration`, but "none" means no timer.
+func parseTimer(_ text: String) throws -> Int? { text == "none" ? nil : try parseDuration(text) }
+
 /// Seconds in a duration such as 90s, 30m or 1h30m. The limit is 24 hours.
 func parseDuration(_ text: String) throws -> Int {
     let invalid = Failure("\"\(text)\" isn't a duration. Use something like 90s, 30m or 1h30m.")
@@ -146,6 +149,62 @@ func grouped(_ readings: [Reading]) -> [GroupReading] {
     }
 }
 
+// MARK: Modes
+
+enum Mode: String, CaseIterable {
+    case auto, smart, max
+
+    var title: String { rawValue.capitalized }
+
+    var detail: String {
+        switch self {
+        case .auto: return "macOS controls the fans"
+        case .smart: return "speeds up sooner as your Mac heats up"
+        case .max: return "full speed"
+        }
+    }
+
+    /// Auto needs no timer.
+    var defaultTimer: String? { [.smart: "1h", .max: "30m"][self] }
+}
+
+/// Smart's speed for the hottest CPU or GPU reading, asked for once a second.
+struct SmartSpeed {
+    static let start = 60.0, full = 85.0
+    /// Zero while macOS has the fans.
+    private var speed = 0.0
+    private var recent: [Double] = []
+    private var hotChecks = 0
+
+    /// Percent for a temperature, in straight lines between these points. Zero means auto.
+    static func curve(_ celsius: Double) -> Double {
+        let points = [(start, 30.0), (70, 60), (80, 85), (full, 100)]
+        guard celsius >= start else { return 0 }
+        for (low, high) in zip(points, points.dropFirst()) where celsius < high.0 {
+            return low.1 + (high.1 - low.1) * (celsius - low.0) / (high.0 - low.0)
+        }
+        return 100
+    }
+
+    /// The speed to use now in steps of 5%, or nil to leave the fans to macOS.
+    mutating func next(_ celsius: Double) -> Int? {
+        // Averaged, because the CPU can jump more than 10° for a second while it's nearly idle.
+        recent = (recent + [celsius]).suffix(5)
+        let average = recent.reduce(0, +) / Double(recent.count)
+        hotChecks = celsius >= Self.full ? hotChecks + 1 : 0
+
+        // Slowing down waits for a 5° drop, then takes about 30 seconds from full speed.
+        let wanted = Self.curve(average), slower = Self.curve(average + 5)
+        if hotChecks >= 3 { speed = 100 }
+        else if wanted > speed { speed = wanted }
+        else if slower < speed {
+            speed = Swift.max(speed - 2.5, slower, 30)
+            if slower == 0, speed == 30 { speed = 0 }
+        }
+        return speed == 0 ? nil : Int((speed / 5).rounded()) * 5
+    }
+}
+
 // MARK: Timed runs
 
 enum Ownership { case ours, changed, unreadable }
@@ -158,68 +217,34 @@ let overheatLimit = 95.0
 /// Consecutive one-second checks needed before acting on heat or missing readings.
 let patience = 10
 
-/// Why a timed run should end now, or nil to keep going.
-func outcome(stopRequested: Bool, secondsLeft: Int, fans: [Ownership], missingChecks: Int) -> Outcome? {
+/// Why a run should end now, or nil to keep going. Without a timer, `secondsLeft` is nil.
+func outcome(stopRequested: Bool, secondsLeft: Int?, fans: [Ownership], missingChecks: Int) -> Outcome? {
     if stopRequested { return .stopped }
     if fans.contains(.changed) { return .changedElsewhere }
     if fans.contains(.unreadable) { return .fanUnreadable }
-    if secondsLeft <= 0 { return .timeUp }
+    if let secondsLeft, secondsLeft <= 0 { return .timeUp }
     if missingChecks >= patience { return .sensorLost }
     return nil
 }
 
-// MARK: Presets
+// MARK: Settings
 
-func validatePresetName(_ name: String) throws {
-    let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
-    guard (1...32).contains(name.count), name.allSatisfy(allowed.contains), !name.hasPrefix("-") else {
-        throw Failure("Preset names can use letters, numbers, - and _, up to 32 characters.")
-    }
-}
+struct Settings {
+    /// `~/.config/fan`, unless a test uses another folder.
+    let folder: URL
 
-/// Presets whose speeds match what every fan is set to right now.
-func activePresets(_ fans: [Fan], _ presets: [String: Int]) -> [String] {
-    guard fans.allSatisfy(\.isManual) else { return [] }
-    return presets.filter { preset in
-        fans.allSatisfy { abs($0.target - $0.limits.rpm(percent: preset.value)) <= 1.5 }
-    }.map(\.key).sorted()
-}
-
-struct PresetStore {
-    /// Used until the first change is saved, so deleting one of these sticks.
-    static let defaults = ["quiet": 25, "balanced": 50, "cool": 75, "max": 100]
-
-    let file: URL
-
-    /// Under sudo this still points at the presets of the person who ran it.
-    static func forCurrentUser() -> PresetStore {
+    /// Under sudo this still points at the settings of the person who ran it.
+    static func forCurrentUser() -> Settings {
         var home = FileManager.default.homeDirectoryForCurrentUser
         if geteuid() == 0, let text = ProcessInfo.processInfo.environment["SUDO_UID"],
            let uid = uid_t(text), let user = getpwuid(uid) {
             home = URL(fileURLWithPath: String(cString: user.pointee.pw_dir))
         }
-        return PresetStore(file: home.appendingPathComponent(".config/fan/presets.json"))
+        return Settings(folder: home.appendingPathComponent(".config/fan"))
     }
 
-    func load() throws -> [String: Int] {
-        guard FileManager.default.fileExists(atPath: file.path) else { return Self.defaults }
-        guard let data = try? Data(contentsOf: file),
-              let presets = try? JSONDecoder().decode([String: Int].self, from: data),
-              presets.allSatisfy({ (0...100).contains($0.value) && (try? validatePresetName($0.key)) != nil }) else {
-            throw Failure("Couldn't read the presets in \(file.path). Fix or remove that file.")
-        }
-        return presets
-    }
-
-    func save(_ presets: [String: Int]) throws {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try encoder.encode(presets)
-        try asUser { try data.write(to: file, options: .atomic) }
-    }
-
-    /// An empty file beside the presets remembers that the spinning fan is off.
-    private var animationOff: URL { file.deletingLastPathComponent().appendingPathComponent("no-animation") }
+    /// An empty file remembers that the spinning fan is off.
+    private var animationOff: URL { folder.appendingPathComponent("no-animation") }
 
     var showsAnimation: Bool { !FileManager.default.fileExists(atPath: animationOff.path) }
 
@@ -240,7 +265,7 @@ struct PresetStore {
             // Does nothing unless this process started as root.
             if getuid() == 0 { seteuid(0); setegid(0) }
         }
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try change()
     }
 }

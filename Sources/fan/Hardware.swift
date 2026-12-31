@@ -78,8 +78,8 @@ final class Hardware {
         }
     }
 
-    func hottestCPU() -> Double? {
-        temperatureKeys.filter { SensorGroup(key: $0) == .cpu }.compactMap(float).filter { $0 > 10 && $0 < 130 }.max()
+    func hottest(_ groups: Set<SensorGroup>) -> Double? {
+        temperatureKeys.filter { SensorGroup(key: $0).map(groups.contains) ?? false }.compactMap(float).filter { $0 > 10 && $0 < 130 }.max()
     }
 
     // MARK: Writing
@@ -120,6 +120,12 @@ final class Hardware {
             let names = failed.map { "Fan \($0 + 1)" }.joined(separator: " and ")
             throw Failure("\(names) could NOT be returned to auto. Run \"sudo fan auto\", or restart your Mac.")
         }
+    }
+
+    /// Whether a fan that macOS should be controlling still is.
+    func autoOwnership(_ index: Int) -> Ownership {
+        guard let mode = byte("F\(index)Md") else { return .unreadable }
+        return mode == 1 ? .changed : .ours
     }
 
     func ownership(_ index: Int, rpm: Double) -> Ownership {
