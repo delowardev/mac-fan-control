@@ -191,7 +191,8 @@ func hold(_ hardware: Hardware, _ chosen: [Fan], _ wanted: [Int: Double], smart:
                 let macOSIsFaster = wanted.isEmpty && !speeds.isEmpty
                     && ((try? hardware.fans())?.allSatisfy { $0.target >= speeds[$0.index] ?? 0 } ?? false)
                 if speeds != wanted, !macOSIsFaster { try change(to: speeds) }
-                status.detail = !wanted.isEmpty ? "\(smart!.isHolding ? "holding" : "now at") \(percent!)%" : macOSIsFaster ? "macOS is already faster" : "cool, so macOS controls the fans"
+                status.detail = !wanted.isEmpty ? "\(smart!.isHolding ? "holding" : "now at") \(percent!)%" : macOSIsFaster ? "macOS is already faster"
+                    : hottest >= SmartSpeed.start ? "checking the temperature" : "cool, so macOS controls the fans"
             }
         } else if hotChecks >= patience, wanted != full {
             try change(to: full)
