@@ -2,6 +2,10 @@
 
 Fan control for your Mac, from the terminal. Smart speeds the fans up sooner than macOS as your Mac heats up, and Max runs them at full speed. When you stop, macOS takes over again.
 
+![The fan screen: Smart is switched on, both fans climb from about 10% to 99%, and the CPU cools from 87° to 75°](assets/fan-demo.gif)
+
+<sub>Demo with simulated readings, sped up about 2×. Also as a [video](assets/fan-demo.mp4).</sub>
+
 > **Experimental.** Changing fan speeds works only on Macs with an **M1 Pro**, and has been tested on one 16-inch MacBook Pro running macOS 27. On other Macs, `fan` refuses to change the fans; `status` and `sensors` may still work.
 
 ## Install
