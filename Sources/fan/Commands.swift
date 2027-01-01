@@ -36,7 +36,9 @@ func statusLines(_ fans: [Fan], _ readings: [Reading], running: String? = nil) -
     var lines = ["\(paint("Mode", .dim))   \(mode)", ""]
     for fan in fans {
         let percent = fan.limits.percent(rpm: fan.actual), filled = percent / 5
-        let bar = paint(String(repeating: "█", count: filled), .cyan) + paint(String(repeating: "░", count: 20 - filled), .dim)
+        // Blocks slightly shorter than the line keep the bars apart, but only color tells full from empty.
+        let (full, empty) = style.enabled ? ("▇", "▇") : ("█", "░")
+        let bar = paint(String(repeating: full, count: filled), .cyan) + paint(String(repeating: empty, count: 20 - filled), .track)
         let numbers = String(format: "%3d%%  %5.0f", percent, fan.actual)
         let range = String(format: "(%.0f–%.0f)", fan.limits.min, fan.limits.max)
         lines.append("\(fan.name)  \(bar) \(numbers) \(paint("RPM  \(range)", .dim))")
@@ -283,7 +285,7 @@ func run(_ arguments: [String]) throws {
         let interactive = isatty(STDIN_FILENO) == 1 && isatty(STDOUT_FILENO) == 1 && ProcessInfo.processInfo.environment["TERM"] != "dumb"
         if interactive { try LiveScreen(hardware).run() } else { print(try statusText(hardware)) }
     case "help", "--help", "-h":
-        print(usage)
+        print((header + ["", usage]).joined(separator: "\n"))
     case "status":
         let parsed = try Arguments(rest, flags: ["--watch"])
         try parsed.expect(0, "fan status [--watch]")

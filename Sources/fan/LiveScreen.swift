@@ -256,7 +256,8 @@ final class LiveScreen {
     private func frame(footer: String? = nil) -> String {
         var columns: Int32 = 0, rows: Int32 = 0
         term_size(&columns, &rows)
-        var lines = [style.gradient("FAN - Fan control for your Mac"), ""]
+        // A short window needs the logo's second line for the controls.
+        var lines = (rows < 20 ? [style.gradient("FAN - Fan control for your Mac")] : header) + [""]
         switch page {
         case .home: lines += homeLines(footer: footer)
         case .sensors:
@@ -269,7 +270,9 @@ final class LiveScreen {
         var fitted = lines.prefix(max(Int(rows), 1)).map { clip($0, Int(columns)) + "\u{1B}[K" }
         isTurning = false
         if page == .home, showsFan { drawFan(over: &fitted, columns: Int(columns)) }
-        return "\u{1B}[H" + fitted.joined(separator: "\r\n") + "\u{1B}[J"
+        // Makes the address clickable. Added last, because measuring a line doesn't know about links.
+        return "\u{1B}[H" + fitted.joined(separator: "\r\n")
+            .replacingOccurrences(of: repository, with: "\u{1B}]8;;https://\(repository)\u{1B}\\\(repository)\u{1B}]8;;\u{1B}\\") + "\u{1B}[J"
     }
 
     /// Puts the spinning fan to the right of the text, or leaves it out when there isn't room.

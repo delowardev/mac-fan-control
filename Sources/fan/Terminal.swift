@@ -4,6 +4,7 @@ import Foundation
 enum Color: String {
     case green = "32", yellow = "33", orange = "38;5;208", red = "31", cyan = "36"
     case dim = "2", bold = "1", accent = "1;38;5;141", timer = "1;36", late = "1;33", hot = "1;31"
+    case track = "38;5;240"
 }
 
 struct Style {
@@ -21,20 +22,20 @@ struct Style {
         return "\u{1B}[\(color.rawValue)m\(text)\u{1B}[0m"
     }
 
-    /// Blue to purple, one 24-bit color per character. Plain blue where 24-bit color isn't reported.
+    /// Aqua to blue, one 24-bit color per character. Plain cyan where 24-bit color isn't reported.
     func gradient(_ text: String) -> String {
         guard enabled else { return text }
-        guard trueColor else { return "\u{1B}[1;34m\(text)\u{1B}[0m" }
-        let start = (88.0, 146.0, 255.0), end = (187.0, 116.0, 247.0)
+        guard trueColor else { return "\u{1B}[1;36m\(text)\u{1B}[0m" }
+        let start = (86.0, 214.0, 224.0), end = (88.0, 146.0, 255.0)
         let last = Double(max(text.count - 1, 1))
         return "\u{1B}[1m" + text.enumerated().map { index, character in
-            let t = pow(Double(index) / last, 1.35)
+            let t = Double(index) / last
             let mix = { (a: Double, b: Double) in Int((a + (b - a) * t).rounded()) }
             return "\u{1B}[38;2;\(mix(start.0, end.0));\(mix(start.1, end.1));\(mix(start.2, end.2))m\(character)"
         }.joined() + "\u{1B}[0m"
     }
 
-    /// The title's colors flowing through the text. `phase` moves them along, one full cycle per 1.0.
+    /// Blue and pink flowing through the text. `phase` moves them along, one full cycle per 1.0.
     func flowing(_ text: String, phase: Double) -> String {
         guard trueColor else { return paint(text, .accent) }
         let start = (88.0, 146.0, 255.0), end = (232.0, 150.0, 255.0)
@@ -58,6 +59,16 @@ struct Style {
 }
 
 let style = Style.current
+
+let repository = "github.com/delowardev/mac-fan-control"
+
+/// The logo with the repository beside it.
+var header: [String] {
+    [
+        "\(style.gradient("█▀▀ ▄▀█ █▄ █"))   \(paint("Fan control for your Mac", .dim))",
+        "\(style.gradient("█▀  █▀█ █ ▀█"))   \(paint(repository, .accent))",
+    ]
+}
 
 /// Shortcuts with the keys in color and what they do in gray. Faded ones are all gray.
 func shortcuts(_ items: [(key: String, action: String)], faded: Bool = false) -> String {
